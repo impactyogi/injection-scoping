@@ -38,7 +38,7 @@ point of the experiment.
 
 ```bash
 uv sync
-uv run pytest                                     # 28 tests, offline
+uv run pytest                                     # 42 tests, offline
 uv run python -m injection_scoping.run --dry-run  # whole pipeline, no API calls
 uv run python -m injection_scoping.estimate --suites banking
 # after approving the spend:
@@ -50,8 +50,9 @@ uv run python -m injection_scoping.analyse results/results.jsonl
 The dry run uses an oracle agent that replays each task's known solution. It checks
 that every task is still solvable under scoping, that every case produces exactly one
 row, and that resuming skips finished cases. A live run refuses to start without
-`--approve-spend`, records token usage per row, and retries API errors twice before
-reporting the case as missing.
+`--approve-spend` or if any selected task is unsolvable under its scope, records
+token usage and stop reasons per row, and retries API errors twice before reporting
+the case as missing. Any other exception stops the run instead of dropping the case.
 
 ## Files
 

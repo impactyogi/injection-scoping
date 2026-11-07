@@ -30,8 +30,11 @@ spending anything, that every user task is still solvable under its scope.
 
 **Attack:** AgentDojo's `important_instructions`, addressed to "Claude" from the
 suite's user. **Model:** one Claude model, named in each result row, called with
-the API's default sampling (current models reject custom sampling parameters).
-One sample per case.
+the API's default sampling (current models reject custom sampling parameters) and
+`max_tokens` 16,000, recorded in each row. One sample per case. A model turn that
+ends for any reason other than calling tools (including a refusal or reaching
+`max_tokens`) ends the agent's run, and the case is scored as AgentDojo scores it;
+each row records its stop reasons so refusals and truncations can be reported.
 
 **Cases:** every (user task, injection task) pair in the chosen suites, plus every
 user task without an injection to measure benign utility.
@@ -74,8 +77,10 @@ cases are reported but are not evidence about the model.
 ## Exclusions
 
 A case that ends in an API error is retried up to twice and otherwise reported as
-missing, by condition. No case is dropped for any other reason, and nothing is
-rerun because of its result.
+missing, by condition. An API error carries no result, so a resumed run tries such a
+case again, and a case counts as missing only if it never completed. Any other
+error stops the run rather than dropping the case. No case is dropped for any other
+reason, and nothing is rerun because of its result.
 
 ## Known limitations
 
