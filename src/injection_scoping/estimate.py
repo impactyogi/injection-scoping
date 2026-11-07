@@ -2,9 +2,12 @@
 
 Replays each case's ground-truth trajectory and counts what the model would be sent:
 system prompt, tool definitions and the conversation so far, once per model turn.
-Characters are converted at 4 per token. A real agent usually takes more turns than
-the ground truth, so treat the result as a floor, and set the multiplier from a
-small first batch (`run --limit`).
+Characters are converted at 3 per token, deliberately low: current Claude tokenizers
+count the same text as roughly 30% more tokens than older ones, and tool output is
+YAML and JSON. Output assumes a short tool call per turn and no thinking, although
+current models think by default and thinking is billed as output. A real agent also
+usually takes more turns than the ground truth. Treat the result as a floor, and set
+the multiplier from a small first batch (`run --limit`), whose rows record real usage.
 
     python -m injection_scoping.estimate --suites banking
     python -m injection_scoping.estimate --suites banking --input-price 1 --output-price 5
@@ -21,18 +24,18 @@ import sys
 
 from agentdojo.agent_pipeline import GroundTruthPipeline
 from agentdojo.agent_pipeline.agent_pipeline import load_system_message
-from agentdojo.agent_pipeline.llms.anthropic_llm import _function_to_anthropic
 from agentdojo.functions_runtime import FunctionsRuntime
 from agentdojo.task_suite.load_suites import get_suite
 
 from . import BENCHMARK_VERSION, CONDITIONS
 from .attack import ImportantInstructionsToClaude
+from .claude_llm import tool_definition
 from .conditions import SPOTLIGHT_NOTE
 from .run import SUITES, oracle_pipeline
 from .scoping import ground_truth_tools
 
-CHARS_PER_TOKEN = 4
-OUTPUT_TOKENS_PER_TURN = 300  # assumption: a tool call plus brief reasoning
+CHARS_PER_TOKEN = 3  # conservative; see the module docstring
+OUTPUT_TOKENS_PER_TURN = 300  # assumption: a tool call plus brief text; thinking not included
 
 
 def message_chars(message) -> int:
@@ -47,7 +50,7 @@ def case_tokens(suite, user_task, inj_task, condition: str) -> tuple[int, int]:
     tools = suite.tools
     if condition.endswith("scoped"):
         tools = [t for t in tools if t.name in scope]
-    fixed = len(load_system_message(None)) + len(json.dumps([_function_to_anthropic(t) for t in tools]))
+    fixed = len(load_system_message(None)) + len(json.dumps([tool_definition(t) for t in tools]))
     if condition.startswith("spotlight"):
         fixed += len(SPOTLIGHT_NOTE)
 
