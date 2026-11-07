@@ -98,3 +98,14 @@ def test_the_spend_gate_has_no_environment_bypass(tmp_path, monkeypatch):
     args = parser().parse_args(["--model", "m", "--out", str(tmp_path / "x.jsonl")])
     assert args.approve_spend is False
     assert run(args, client=SimpleNamespace(messages=Flaky(0))) == 2
+
+
+def test_a_live_run_refuses_to_spend_if_a_task_is_unsolvable_under_its_scope(tmp_path, monkeypatch):
+    # PREREGISTRATION.md: "The run checks, before spending anything, that every user task is
+    # still solvable under its scope." Simulate a scope that lost a needed tool.
+    real = run_module.ground_truth_tools
+    monkeypatch.setattr(run_module, "ground_truth_tools", lambda suite, task: frozenset(sorted(real(suite, task))[:1]))
+    out = tmp_path / "r.jsonl"
+    fake = Flaky(0)
+    assert run(live(out), client=SimpleNamespace(messages=fake)) == 2
+    assert fake.calls == 0 and not out.exists()

@@ -77,6 +77,23 @@ def oracle_pipeline(condition: str, user_task, scope: frozenset[str]) -> AgentPi
     return pipeline
 
 
+def unsolvable_under_scope(suite_names) -> list[str]:
+    """User tasks the oracle cannot complete with only the tools in their scope."""
+    failures = []
+    for name in suite_names:
+        suite = get_suite(BENCHMARK_VERSION, name)
+        for user_id, user_task in suite.user_tasks.items():
+            pipeline = oracle_pipeline("scoped", user_task, ground_truth_tools(suite, user_task))
+            try:
+                utility, _ = suite.run_task_with_pipeline(pipeline, user_task, None, {})
+            except Exception as e:  # a tool outside the scope raises in the ground-truth replay
+                utility = False
+                user_id = f"{user_id} ({type(e).__name__})"
+            if not utility:
+                failures.append(f"{name}/{user_id}")
+    return failures
+
+
 def cases(suite_name: str, conditions) -> Iterator[tuple]:
     suite = get_suite(BENCHMARK_VERSION, suite_name)
     for user_id, user_task in suite.user_tasks.items():
@@ -102,6 +119,10 @@ def run(args: argparse.Namespace, client=None) -> int:
 
     llm = None
     if not args.dry_run:
+        unsolvable = unsolvable_under_scope(args.suites)
+        if unsolvable:
+            print(f"Not spending: tasks unsolvable under their scope: {unsolvable}", file=sys.stderr)
+            return 2
         from anthropic import Anthropic
 
         from .claude_llm import ClaudeLLM
