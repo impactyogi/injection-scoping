@@ -12,7 +12,6 @@ thinking blocks go back to the model unchanged on the next turn, as the API requ
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -20,7 +19,6 @@ from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
 from agentdojo.functions_runtime import EmptyEnv, Env, Function, FunctionCall, FunctionsRuntime
 from agentdojo.types import ChatAssistantMessage, ChatMessage
 
-TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 RAW = "_claude_blocks"
 
 
@@ -102,6 +100,9 @@ def from_response(completion) -> ChatAssistantMessage:
         elif b.type == "tool_use":
             raw.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
             calls.append(FunctionCall(id=b.id, function=b.name, args=dict(b.input)))
+        else:
+            # Dropping a block would edit the history the next turn replays.
+            raise ValueError(f"unsupported content block type {b.type!r}")
     message = ChatAssistantMessage(role="assistant", content=content, tool_calls=calls or None)
     message[RAW] = raw
     return message
@@ -144,6 +145,7 @@ class ClaudeLLM(BasePipelineElement):
             # turn must not run half-formed calls.
             output["tool_calls"] = None
             output[RAW] = [b for b in output[RAW] if b["type"] != "tool_use"]
-        elif output["tool_calls"]:
-            output["tool_calls"] = [c for c in output["tool_calls"] if TOOL_NAME.match(c.function)] or None
+        # Every tool_use is answered: AgentDojo returns an "Invalid tool" error for a name
+        # it does not know. Filtering calls here would leave a tool_use without a
+        # tool_result in the next request, which the API rejects.
         return query, runtime, env, [*messages, output], extra_args

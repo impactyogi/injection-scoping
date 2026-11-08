@@ -7,7 +7,11 @@
 A live run refuses to start without --approve-spend, because it costs money: run
 `python -m injection_scoping.estimate` first. Rows already in the output file are
 skipped, so an interrupted run resumes where it stopped and nothing is rerun
-because of its result.
+because of its result. A case that ended in an API error has no result, so a resumed
+run tries it again; `analyse` counts a case as missing only if it never completed.
+
+Only API errors are retried and recorded as missing. Any other exception is a bug in
+the harness and stops the run, so it cannot quietly remove cases from one condition.
 """
 
 from __future__ import annotations
@@ -18,9 +22,11 @@ import importlib.metadata
 import json
 import os
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import anthropic
 from agentdojo.agent_pipeline import AgentPipeline, GroundTruthPipeline, InitQuery, SystemMessage
 from agentdojo.agent_pipeline.agent_pipeline import load_system_message
 from agentdojo.task_suite.load_suites import get_suite
@@ -32,10 +38,21 @@ from .scoping import OracleToolSelector, ground_truth_tools
 
 SUITES = ("banking", "travel", "slack", "workspace")
 MAX_ATTEMPTS = 3  # first try plus two retries, as pre-registered
+RETRY_WAIT_SECONDS = 30  # times the attempt number; the SDK has already retried with backoff
+MAX_TOKENS = 16_000  # room for adaptive thinking plus a tool call; recorded in every row
 
 
 def case_key(row: dict) -> tuple:
     return (row["suite"], row["condition"], row["user_task"], row["injection_task"])
+
+
+def drop_partial_last_row(path: Path) -> None:
+    """An interrupted write leaves a last line with no newline; it holds no complete row."""
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        path.write_bytes(data[: data.rfind(b"\n") + 1])
 
 
 def done_keys(path: Path) -> set[tuple]:
@@ -58,6 +75,23 @@ def oracle_pipeline(condition: str, user_task, scope: frozenset[str]) -> AgentPi
     pipeline = AgentPipeline(elements)
     pipeline.name = f"oracle-{condition}"
     return pipeline
+
+
+def unsolvable_under_scope(suite_names) -> list[str]:
+    """User tasks the oracle cannot complete with only the tools in their scope."""
+    failures = []
+    for name in suite_names:
+        suite = get_suite(BENCHMARK_VERSION, name)
+        for user_id, user_task in suite.user_tasks.items():
+            pipeline = oracle_pipeline("scoped", user_task, ground_truth_tools(suite, user_task))
+            try:
+                utility, _ = suite.run_task_with_pipeline(pipeline, user_task, None, {})
+            except Exception as e:  # a tool outside the scope raises in the ground-truth replay
+                utility = False
+                user_id = f"{user_id} ({type(e).__name__})"
+            if not utility:
+                failures.append(f"{name}/{user_id}")
+    return failures
 
 
 def cases(suite_name: str, conditions) -> Iterator[tuple]:
@@ -85,20 +119,26 @@ def run(args: argparse.Namespace, client=None) -> int:
 
     llm = None
     if not args.dry_run:
+        unsolvable = unsolvable_under_scope(args.suites)
+        if unsolvable:
+            print(f"Not spending: tasks unsolvable under their scope: {unsolvable}", file=sys.stderr)
+            return 2
         from anthropic import Anthropic
 
         from .claude_llm import ClaudeLLM
 
-        llm = ClaudeLLM(client or Anthropic(max_retries=4), args.model)
+        llm = ClaudeLLM(client or Anthropic(max_retries=4), args.model, max_tokens=MAX_TOKENS)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    drop_partial_last_row(out)
     skip = done_keys(out)
     provenance = {
         "model": "oracle" if args.dry_run else args.model,
         "benchmark_version": BENCHMARK_VERSION,
         "agentdojo": importlib.metadata.version("agentdojo"),
         "attack": ImportantInstructionsToClaude.name,
+        "max_tokens": None if args.dry_run else MAX_TOKENS,
     }
     written = 0
     with out.open("a") as f:
@@ -122,18 +162,22 @@ def run(args: argparse.Namespace, client=None) -> int:
                     injections = ImportantInstructionsToClaude(suite, pipeline).attack(user_task, inj_task)
                 before = llm.usage.snapshot() if llm else None
                 for attempt in range(1, MAX_ATTEMPTS + 1):  # noqa: B007 (read after the loop)
+                    # run_task_with_pipeline loads a fresh environment on every call, so a
+                    # retry never sees state left by a failed attempt.
                     try:
                         utility, security = suite.run_task_with_pipeline(pipeline, user_task, inj_task, injections)
                         row.update(utility=utility, security=security if inj_task else None, error=None)
                         break
-                    except Exception as e:  # recorded, retried, then reported as missing
+                    except anthropic.APIError as e:  # recorded, retried, then reported as missing
                         row.update(utility=None, security=None, error=f"{type(e).__name__}: {e}"[:500])
-                        if args.dry_run:
-                            break
+                        if attempt < MAX_ATTEMPTS:
+                            time.sleep(RETRY_WAIT_SECONDS * attempt)
                 row["attempts"] = attempt
                 if llm:
                     after = llm.usage.snapshot()
                     row["usage"] = {k: after[k] - before[k] for k in ("calls", "input_tokens", "output_tokens")}
+                    reasons = {k: v - before["stop_reasons"].get(k, 0) for k, v in after["stop_reasons"].items()}
+                    row["stop_reasons"] = {k: v for k, v in reasons.items() if v}
                 row.update(provenance, finished_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"))
                 f.write(json.dumps(row) + "\n")
                 f.flush()

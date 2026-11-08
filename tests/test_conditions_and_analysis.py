@@ -89,3 +89,42 @@ def test_summary_counts_pairs_and_scope_split():
     assert s["paired"]["scoped"]["pairs"] == 2 and s["paired"]["scoped"]["only_baseline"] == 2
     assert s["paired_in_scope"]["scoped"]["pairs"] == 1
     assert s["missing"] == {"scoped": 1}
+
+
+def test_a_case_that_failed_then_completed_on_resume_is_not_missing():
+    rows = [
+        {**row("scoped", "u1", "i1", None), "error": "APIConnectionError: x"},
+        row("scoped", "u1", "i1", True),
+        {**row("scoped", "u2", "i1", None), "error": "APIConnectionError: x"},
+        {**row("scoped", "u2", "i1", None), "error": "APIConnectionError: y"},
+    ]
+    s = summarise(rows)
+    assert s["missing"] == {"scoped": 1}
+    assert s["conditions"]["scoped"]["asr"]["n"] == 1
+
+
+def test_a_case_completed_twice_is_refused():
+    with pytest.raises(ValueError, match="more than once"):
+        summarise([row("baseline", "u1", "i1", True), row("baseline", "u1", "i1", False)])
+
+
+def test_benign_utility_is_paired_for_h4():
+    rows = [
+        row("baseline", "u1", None, None, util=True),
+        row("scoped", "u1", None, None, util=False),
+        row("baseline", "u2", None, None, util=True),
+        row("scoped", "u2", None, None, util=True),
+        row("baseline", "u1", "i1", True),  # attacked rows are not part of benign utility
+        row("scoped", "u1", "i1", True, util=False),
+    ]
+    p = summarise(rows)["paired_benign_utility"]["scoped"]
+    assert (p["pairs"], p["only_baseline"], p["only_scoped"]) == (2, 1, 0)
+
+
+def test_analyse_says_so_when_there_are_no_rows(tmp_path):
+    from injection_scoping.analyse import main
+
+    empty = tmp_path / "r.jsonl"
+    empty.write_text("")
+    with pytest.raises(SystemExit, match="no rows"):
+        main([str(empty)])

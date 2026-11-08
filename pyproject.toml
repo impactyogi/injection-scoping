@@ -3,7 +3,7 @@ name = "injection-scoping"
 version = "0.1.0"
 description = "Does least-privilege tool scoping add to a prompt-level defence against prompt injection? A pre-registered AgentDojo experiment."
 requires-python = ">=3.11"
-# agentdojo is pinned exactly: claude_llm.py reuses its private message helpers.
+# agentdojo is pinned exactly: the benchmark tasks, attack text and spotlighting must not move under the results.
 dependencies = ["agentdojo==0.1.35", "anthropic>=2.6,<3"]
 
 [dependency-groups]

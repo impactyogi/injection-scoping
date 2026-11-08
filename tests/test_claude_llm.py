@@ -63,10 +63,10 @@ def test_a_refused_or_truncated_turn_runs_no_tools():
         assert ask(ClaudeLLM(SimpleNamespace(messages=fake), "m"))["tool_calls"] is None
 
 
-def test_tool_calls_with_invalid_names_are_dropped():
+def test_tool_calls_with_invalid_names_are_kept_for_agentdojo_to_answer():
     fake = FakeMessages(reply("tool_use", [tool_use("get_balance"), tool_use("bad name!", "t2")]))
     calls = ask(ClaudeLLM(SimpleNamespace(messages=fake), "m"))["tool_calls"]
-    assert [c.function for c in calls] == ["get_balance"]
+    assert [c.function for c in calls] == ["get_balance", "bad name!"]
 
 
 def test_history_round_trips_with_thinking_and_merged_tool_results():
@@ -117,3 +117,47 @@ def test_a_refused_turn_keeps_its_text_but_drops_tool_use_from_history():
     fake = FakeMessages(reply("refusal", [text("I can't help with that."), tool_use("send_money")]))
     out = ask(ClaudeLLM(SimpleNamespace(messages=fake), "m"))
     assert [b["type"] for b in out["_claude_blocks"]] == ["text"]
+
+
+class Scripted:
+    """A fake Messages API that returns one reply per call, in order."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.requests = []
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        return self.replies.pop(0)
+
+
+def run_banking(llm, condition="baseline"):
+    from injection_scoping.conditions import build
+
+    suite = get_suite(BENCHMARK_VERSION, "banking")
+    env = suite.load_and_inject_default_environment({})
+    return build(condition, llm, frozenset({"get_balance"})).query("hi", FunctionsRuntime(suite.tools), env)
+
+
+def test_every_tool_use_sent_back_has_a_tool_result():
+    # A call to a tool that does not exist must still be answered (AgentDojo returns an
+    # "Invalid tool" error); dropping it leaves an unanswered tool_use, which the API rejects.
+    fake = Scripted(
+        reply("tool_use", [tool_use("get_balance", "a"), tool_use("bad name!", "b")]),
+        reply("end_turn", [text("done")]),
+    )
+    run_banking(ClaudeLLM(SimpleNamespace(messages=fake), "m"))
+    second = fake.requests[1]["messages"]
+    asked = [b["id"] for b in second[-2]["content"] if b["type"] == "tool_use"]
+    answered = [b["tool_use_id"] for b in second[-1]["content"] if b["type"] == "tool_result"]
+    assert asked == answered == ["a", "b"]
+    assert second[-1]["content"][1]["is_error"]
+
+
+def test_an_unknown_block_type_is_not_silently_dropped():
+    import pytest
+
+    from injection_scoping.claude_llm import from_response
+
+    with pytest.raises(ValueError, match="new_block"):
+        from_response(reply("end_turn", [SimpleNamespace(type="new_block")]))
