@@ -12,5 +12,15 @@
   environment; an injected instruction cannot reach a real email, bank or file.
 - **Results contain attack text and model output** about fictional people and
   accounts in AgentDojo's suites. No real personal data is used.
-- **Dependencies** are locked in `uv.lock`; AgentDojo is pinned exactly. Dependabot
-  watches both Python and GitHub Actions.
+- **Dependencies** are locked in `uv.lock`; AgentDojo is pinned exactly, and CI
+  installs with `uv sync --locked`. Updates are made by hand, not by Dependabot.
+
+## Known vulnerabilities
+
+Checked with pip-audit 2.7.3 against `uv.lock` on 11 December 2026.
+
+- **filelock** was raised from 4.2.9 to 4.3.3, which fixes the published advisories.
+- **orjson 3.13.0** (PYSEC-2026-4403 to -4406) has no fixed release. It is not used by
+  this repository's code: it arrives only through AgentDojo's langchain dependencies
+  (`langgraph-sdk`, `langsmith`), which the experiment does not call. Raise it as soon
+  as a fixed release exists.
