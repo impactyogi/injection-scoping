@@ -1,4 +1,4 @@
-# injection-scoping
+# Least-privilege tool scoping against prompt injection: an AgentDojo experiment
 
 **Does least-privilege tool scoping add to a prompt-level defence against prompt
 injection, and does it help when the attacker only needs the tools the task already
